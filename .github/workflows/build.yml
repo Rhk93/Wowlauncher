@@ -1,0 +1,69 @@
+name: Compila APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Estrai lo zip del progetto
+        run: |
+          # prende lo zip caricato PER ULTIMO (se ce ne sono più di uno)
+          ZIP=$(git log --format= --name-only --diff-filter=AM -- '*.zip' | grep -m1 . || true)
+          if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then ZIP=$(ls *.zip | sort -V | tail -n 1); fi
+          echo "Zip trovato: $ZIP"
+          mkdir progetto
+          unzip -q "$ZIP" -d progetto
+          DIR=$(dirname "$(find progetto -name settings.gradle | head -n 1)")
+          echo "PROJ=$DIR" >> $GITHUB_ENV
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Compila
+        run: cd "$PROJ" && gradle assembleRelease --no-daemon
+
+      - name: Prepara APK
+        run: cp "$PROJ"/app/build/outputs/apk/release/*.apk Launcher.apk
+
+      - name: Controllo anonimato dell'APK
+        run: |
+          mkdir controllo
+          unzip -q Launcher.apk -d controllo
+          echo "== Firma dell'APK =="
+          keytool -printcert -jarfile Launcher.apk | grep -iE "Owner|Proprietario|Issuer" || true
+          echo "== Cerco riferimenti personali o del computer di compilazione =="
+          TROVATI=$(grep -rlaiE "paolicelli|ignazio|rhk93|/home/runner|runneradmin|github\.com/" controllo || true)
+          if [ -n "$TROVATI" ]; then
+            echo "ATTENZIONE: trovati riferimenti in:"
+            echo "$TROVATI"
+            exit 1
+          fi
+          echo "OK: nessun riferimento personale trovato nell'APK"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Launcher
+          path: Launcher.apk
+
+      - name: Pubblica nella pagina Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Launcher (build ${{ github.run_number }})
+          files: Launcher.apk
